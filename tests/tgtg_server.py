@@ -31,7 +31,7 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         path = self.path[1:]
         headers = self.headers
-        headers["Host"] = "apptoogoodtogo.com"
+        headers["Host"] = "api.toogoodtogo.com"
         url = urljoin(BASE_URL, path)
         response = requests.post(url, post_data, headers=headers)
 

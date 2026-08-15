@@ -66,6 +66,14 @@ class BaseConfig(ABC):
         if value is not None:
             setattr(self, attr, value)
 
+    def _ini_get_float(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
+        try:
+            value = parser.getfloat(section, key, fallback=None)
+        except ValueError as err:
+            raise ConfigurationError(f"Invalid float value for {section}.{key} - {err}") from err
+        if value is not None:
+            setattr(self, attr, value)
+
     def _ini_get_list(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
         value = parser.get(section, key, fallback=None)
         if value is not None:
@@ -104,6 +112,24 @@ class BaseConfig(ABC):
                 setattr(self, attr, int(value))
             except ValueError as err:
                 raise ConfigurationError(f"Invalid integer value for {key} - {err}") from err
+
+    def _env_get_float(self, key: str, attr: str):
+        value = getenv(key)
+        if value is not None:
+            try:
+                setattr(self, attr, float(value))
+            except ValueError as err:
+                raise ConfigurationError(f"Invalid float value for {key} - {err}") from err
+
+    def _ini_get_list(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
+        value = parser.get(section, key, fallback=None)
+        if value is not None:
+            setattr(self, attr, [item.strip() for item in value.split(",") if item.strip()])
+
+    def _env_get_list(self, key: str, attr: str):
+        value = getenv(key)
+        if value is not None:
+            setattr(self, attr, [item.strip() for item in value.split(",") if item.strip()])
 
     def _env_get_list(self, key: str, attr: str):
         value = getenv(key)
@@ -475,6 +501,12 @@ class TgtgConfig(BaseConfig):
     apk_version: str | None = None
     user_agent: str | None = None
     base_url: str = BASE_URL
+    use_favorites_endpoint: bool = True
+    latitude: float | None = None
+    longitude: float | None = None
+    radius: int = 20
+    filters: list[str] = field(default_factory=list)
+    buckets: list[str] = field(default_factory=list)
 
     def _read_ini(self, parser: configparser.ConfigParser):
         self._ini_get(parser, "TGTG", "Username", "username")
@@ -487,6 +519,12 @@ class TgtgConfig(BaseConfig):
         self._ini_get_int(parser, "TGTG", "PollingWaitTime", "polling_wait_time")
         self._ini_get(parser, "TGTG", "APKVersion", "apk_version")
         self._ini_get(parser, "TGTG", "UserAgent", "user_agent")
+        self._ini_get_boolean(parser, "TGTG", "UseFavoritesEndpoint", "use_favorites_endpoint")
+        self._ini_get_float(parser, "TGTG", "Latitude", "latitude")
+        self._ini_get_float(parser, "TGTG", "Longitude", "longitude")
+        self._ini_get_int(parser, "TGTG", "Radius", "radius")
+        self._ini_get_list(parser, "TGTG", "Filters", "filters")
+        self._ini_get_list(parser, "TGTG", "Buckets", "buckets")
 
     def _read_env(self):
         self._env_get("TGTG_USERNAME", "username")
@@ -499,6 +537,41 @@ class TgtgConfig(BaseConfig):
         self._env_get_int("TGTG_POLLING_WAIT_TIME", "polling_wait_time")
         self._env_get("TGTG_APK_VERSION", "apk_version")
         self._env_get("TGTG_USER_AGENT", "user_agent")
+        self._env_get_boolean("TGTG_USE_FAVORITES_ENDPOINT", "use_favorites_endpoint")
+        self._env_get_float("TGTG_LATITUDE", "latitude")
+        self._env_get_float("TGTG_LONGITUDE", "longitude")
+        self._env_get_int("TGTG_RADIUS", "radius")
+        self._env_get_list("TGTG_FILTERS", "filters")
+        self._env_get_list("TGTG_BUCKETS", "buckets")
+
+    def validate(self) -> None:
+        """Validates the TGTG configuration.
+
+        Raises:
+            ConfigurationError: If the favorites endpoint is disabled but no
+                                latitude/longitude was provided to scan by
+                                location instead.
+
+        """
+        if not self.use_favorites_endpoint and (self.latitude is None or self.longitude is None):
+            raise ConfigurationError(
+                "TGTG UseFavoritesEndpoint / TGTG_USE_FAVORITES_ENDPOINT is disabled, but no "
+                "Latitude/Longitude was configured. Please set [TGTG] Latitude and Longitude in "
+                "config.ini or TGTG_LATITUDE and TGTG_LONGITUDE as environment variables to scan "
+                "by location instead of using the favorites list."
+            )
+        if self.use_favorites_endpoint and self.filters:
+            log.warning(
+                "TGTG Filters/TGTG_FILTERS is set but UseFavoritesEndpoint is enabled - "
+                "quick-filters only apply to the discover/v1/ scan (UseFavoritesEndpoint = False) "
+                "and will be ignored."
+            )
+        if self.use_favorites_endpoint and self.buckets:
+            log.warning(
+                "TGTG Buckets/TGTG_BUCKETS is set but UseFavoritesEndpoint is enabled - "
+                "restricting to specific discover buckets only applies to the discover/v1/ scan "
+                "(UseFavoritesEndpoint = False) and will be ignored."
+            )
 
 
 @dataclass
@@ -546,6 +619,7 @@ class Config(BaseConfig):
     quiet: bool = False
     docker: bool = False
     activity: bool = True
+    port: int = 0
     tgtg: TgtgConfig = field(default_factory=TgtgConfig)
     location: LocationConfig = field(default_factory=LocationConfig)
     token_path: str | None = None
@@ -601,6 +675,7 @@ class Config(BaseConfig):
 
             log.info("Loaded config from environment variables")
 
+        self.tgtg.validate()
         self.token_path = getenv("TGTG_TOKEN_PATH")
         self._load_tokens()
         self.set_locale()
@@ -627,6 +702,7 @@ class Config(BaseConfig):
         self._ini_get_boolean(parser, "MAIN", "Docker", "docker")
         self._ini_get_boolean(parser, "MAIN", "Activity", "activity")
         self._ini_get_boolean(parser, "MAIN", "PriceMonitoring", "price_monitoring")
+        self._ini_get_int(parser, "MAIN", "Port", "port")
 
     def _read_env(self):
         self._env_get_list("ITEM_IDS", "item_ids")
@@ -642,6 +718,7 @@ class Config(BaseConfig):
         self._env_get_boolean("DOCKER", "docker")
         self._env_get_boolean("ACTIVITY", "activity")
         self._env_get_boolean("PRICE_MONITORING", "price_monitoring")
+        self._env_get_int("PORT", "port")
 
     def _open(self, file: str, mode: str) -> IO[Any]:
         if self.token_path is None:
@@ -675,9 +752,9 @@ class Config(BaseConfig):
                 config.read(config_file, encoding="utf-8")
                 if "TGTG" not in config.sections():
                     config.add_section("TGTG")
-                config.set("TGTG", "AccessToken", access_token)
-                config.set("TGTG", "RefreshToken", refresh_token)
-                config.set("TGTG", "Datadome", datadome)
+                config.set("TGTG", "AccessToken", access_token or "")
+                config.set("TGTG", "RefreshToken", refresh_token or "")
+                config.set("TGTG", "Datadome", datadome or "")
                 with open(config_file, "w", encoding="utf-8") as configfile:
                     configfile.write(CONFIG_FILE_HEADER)
                     config.write(configfile)
@@ -686,11 +763,11 @@ class Config(BaseConfig):
         if self.token_path is not None:
             try:
                 with self._open("accessToken", "w") as file:
-                    file.write(access_token)
+                    file.write(access_token or "")
                 with self._open("refreshToken", "w") as file:
-                    file.write(refresh_token)
+                    file.write(refresh_token or "")
                 with self._open("datadome", "w") as file:
-                    file.write(datadome)
+                    file.write(datadome or "")
             except OSError as err:
                 log.error("error saving credentials! - %s", err)
 

@@ -4,12 +4,13 @@ import asyncio
 import datetime
 import logging
 import random
+import threading
 import warnings
 from functools import wraps
 from queue import Empty
 from time import sleep
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import Bot, BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import (
     BadRequest,
@@ -30,11 +31,11 @@ from telegram.ext import (
 from telegram.helpers import escape_markdown
 from telegram.warnings import PTBUserWarning
 
-from tgtg_scanner.errors import MaskConfigurationError, TelegramConfigurationError
+from tgtg_scanner.errors import MaskConfigurationError, TelegramConfigurationError, TgtgLoginError
 from tgtg_scanner.models import Config, Favorites, Item, Reservations
 from tgtg_scanner.models.favorites import AddFavoriteRequest, RemoveFavoriteRequest
 from tgtg_scanner.models.reservations import Order, Reservation
-from tgtg_scanner.notifiers.base import Notifier
+from tgtg_scanner.notifiers.base import Notifier, SystemNotification
 
 log = logging.getLogger("tgtg")
 
@@ -73,7 +74,7 @@ class Telegram(Notifier):
         self.cron = config.telegram.cron
         self.mute: datetime.datetime | None = None
         self.pending_pin_request = False
-        self.pin_response = None
+        self.pin_response: str | None = None
         self.retries = 0
         if self.enabled:
             if not self.token or not self.body:
@@ -105,6 +106,9 @@ class Telegram(Notifier):
 
     @property
     def _handlers(self):
+        handlers = [MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_message)]
+        if self.disable_commands:
+            return handlers
         return [
             CommandHandler("mute", self._mute),
             CommandHandler("unmute", self._unmute),
@@ -121,7 +125,7 @@ class Telegram(Notifier):
                 filters.Regex(r"^https:\/\/share\.toogoodtogo\.com\/item\/(\d+)\/?"),
                 self._url_handler,
             ),
-            MessageHandler(filters.TEXT & ~filters.COMMAND, self._handle_text_message),
+            *handlers,
             CallbackQueryHandler(self._callback_query_handler),
         ]
 
@@ -131,21 +135,24 @@ class Telegram(Notifier):
             self.application.add_handler(handler)
         await self.application.initialize()
         await self.application.updater.start_polling(allowed_updates=Update.ALL_TYPES, timeout=self.timeout, poll_interval=0.1)
-        await self.application.bot.set_my_commands(
-            [
-                BotCommand("mute", "Deactivate Telegram Notifications for 1 or x days"),
-                BotCommand("unmute", "Reactivate Telegram Notifications"),
-                BotCommand("reserve", "Reserve the next available Magic Bag"),
-                BotCommand("reservations", "List and cancel Reservations"),
-                BotCommand("orders", "List and cancel active Orders"),
-                BotCommand("cancelall", "Cancels all active orders"),
-                BotCommand("listfavorites", "List all favorites"),
-                BotCommand("listfavoriteids", "List all item ids from favorites"),
-                BotCommand("addfavorites", "Add item ids to favorites"),
-                BotCommand("removefavorites", "Remove Item ids from favorites"),
-                BotCommand("getid", "Get your chat id"),
-            ]
-        )
+        if self.disable_commands:
+            await self.application.bot.set_my_commands([])
+        else:
+            await self.application.bot.set_my_commands(
+                [
+                    BotCommand("mute", "Deactivate Telegram Notifications for 1 or x days"),
+                    BotCommand("unmute", "Reactivate Telegram Notifications"),
+                    BotCommand("reserve", "Reserve the next available Magic Bag"),
+                    BotCommand("reservations", "List and cancel Reservations"),
+                    BotCommand("orders", "List and cancel active Orders"),
+                    BotCommand("cancelall", "Cancels all active orders"),
+                    BotCommand("listfavorites", "List all favorites"),
+                    BotCommand("listfavoriteids", "List all item ids from favorites"),
+                    BotCommand("addfavorites", "Add item ids to favorites"),
+                    BotCommand("removefavorites", "Remove Item ids from favorites"),
+                    BotCommand("getid", "Get your chat id"),
+                ]
+            )
         await self.application.start()
 
     async def _stop_polling(self):
@@ -167,12 +174,11 @@ class Telegram(Notifier):
             self.application = ApplicationBuilder().token(self.token).arbitrary_callback_data(True).build()
             self.application.add_error_handler(self._error)
             await self.application.bot.set_my_commands([])
-            if not self.disable_commands:
-                try:
-                    await self._start_polling()
-                except Exception as exc:
-                    log.error("Telegram failed starting polling: %s", exc)
-                    return
+            try:
+                await self._start_polling()
+            except Exception as exc:
+                log.error("Telegram failed starting polling: %s", exc)
+                return
             while True:
                 try:
                     item = self.queue.get(block=False)
@@ -186,11 +192,10 @@ class Telegram(Notifier):
                     log.error("Failed sending %s: %s", self.name, exc)
                 finally:
                     await asyncio.sleep(0.1)
-            if not self.disable_commands:
-                try:
-                    await self._stop_polling()
-                except Exception as exc:
-                    log.warning("Telegram failed stopping polling: %s", exc)
+            try:
+                await self._stop_polling()
+            except Exception as exc:
+                log.warning("Telegram failed stopping polling: %s", exc)
 
         self.config.set_locale()
         asyncio.run(_listen_for_items())
@@ -209,12 +214,17 @@ class Telegram(Notifier):
             return bytes(getattr(item, matches[0].group(1)))
         return None
 
-    async def _send(self, item: Item | Reservation) -> None:  # type: ignore[override]
+    async def _send(self, item: Item | Reservation | SystemNotification) -> None:  # type: ignore[override]
         """Send item information as Telegram message.
 
         Reservation notifications are always send.
         Disable Item notification with mute or only_reservations config.
         """
+        if isinstance(item, SystemNotification):
+            level = escape_markdown(item.level.upper(), version=2)
+            message = escape_markdown(item.message, version=2)
+            await self._send_message(f"*TGTG Scanner {level}*\n\n{message}")
+            return
         if self.mute and self.mute < datetime.datetime.now():
             log.info("Reactivated Telegram Notifications")
             self.mute = None
@@ -264,130 +274,73 @@ class Telegram(Notifier):
     async def _get_id(self, update: Update, _) -> None:
         await update.message.reply_text(f"Current chat id: {update.message.chat.id}")
 
+    def send_system_message(self, level: str, message: str) -> None:
+        """Queue a plain warning/error message for Telegram, regardless of notification cron."""
+        if self.enabled:
+            self.queue.put(SystemNotification(level=level, message=message))
+            if not self.thread.is_alive():
+                log.debug("%s Notifier thread is dead. Restarting", self.name)
+                self.thread = threading.Thread(target=self._run)
+                self.start()
+
     @_private
     async def _handle_text_message(self, update: Update, _) -> None:
-        """Handles text messages, including PIN when requested."""
-        if self.pending_pin_request:
-            pin = update.message.text.strip()
-            if pin.isdigit() and len(pin) == 6:
-                self.pin_response = pin
-                self.pending_pin_request = False
-                await update.message.reply_text(f"✅ PIN received: {pin}\n\nAuthentication in progress...")
-                log.info("PIN received via Telegram: %s", pin)
-            else:
-                await update.message.reply_text("⚠️ Invalid PIN. Please enter numbers only (6 digits).")
+        """Handle text messages, including PIN responses during login."""
+        if not self.pending_pin_request:
+            return
+        pin = update.message.text.strip()
+        if pin.isdigit() and len(pin) == 6:
+            self.pin_response = pin
+            self.pending_pin_request = False
+            await update.message.reply_text("PIN received. Authentication is continuing.")
+            log.debug("PIN received via Telegram message handler")
+        else:
+            await update.message.reply_text("Invalid PIN. Please reply with the 6-digit code from your email.")
 
     def request_pin_via_telegram(self) -> str:
-        """Request PIN via Telegram and wait for user response.
-        
-        This method is called synchronously by TgtgClient during login.
-        Reuses the existing bot application to avoid flood control issues.
-        
-        Returns:
-            str: The PIN entered by the user
-            
-        Raises:
-            TgtgLoginError: If PIN is not received within timeout
-        """
+        """Request the email PIN through Telegram and wait for the configured chat to reply."""
+        if not self.enabled or not self.chat_ids:
+            raise TgtgLoginError("Telegram PIN request is unavailable because Telegram is not configured.")
 
-        if not self.enabled:
-            log.error("Telegram not enabled. Unable to request PIN.")
-            log.warning("Fallback: please enter the PIN manually")
-            return input("Code: ").strip()
-        
-        # Reset state
         self.pending_pin_request = True
         self.pin_response = None
-        
-        log.info("Requesting PIN via Telegram...")
-        
-        # Send PIN request message
+        message = (
+            "*TGTG authentication required*\n\n"
+            "Check your email and reply here with the 6\\-digit PIN code\\.\n\n"
+            "You can also use the local web form shown in the scanner logs\\."
+        )
+
+        async def _send_request() -> None:
+            async with Bot(token=self.token) as bot:
+                for chat_id in self.chat_ids:
+                    await bot.send_message(
+                        chat_id=chat_id,
+                        text=message,
+                        parse_mode=ParseMode.MARKDOWN_V2,
+                        disable_web_page_preview=True,
+                    )
+
         try:
-            from threading import Thread, Event
-            
-            send_error = None
-            message_sent = Event()
-            
-            def send_pin_message():
-                nonlocal send_error
-                try:
-                    # Simple Bot instance for one-time use
-                    from telegram import Bot
-                    
-                    async def _send():
-                        # Use async context manager for proper cleanup
-                        async with Bot(token=self.token) as bot:
-                            message = (
-                                "🔐 *TGTG authentication required*\n\n"
-                                "Check your email and enter the PIN code you received\\.\n\n"
-                                "⏱️ You have 2 minutes to reply\\."
-                            )
-                            
-                            for chat_id in self.chat_ids:
-                                try:
-                                    await bot.send_message(
-                                        chat_id=chat_id,
-                                        text=message,
-                                        parse_mode=ParseMode.MARKDOWN_V2
-                                    )
-                                    log.info("PIN request sent to chat_id: %s", chat_id)
-                                except TelegramError as exc:
-                                    log.error("Error sending PIN request to chat %s: %s", chat_id, exc)
-                    
-                    # Create new event loop for this thread
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                    try:
-                        loop.run_until_complete(_send())
-                    finally:
-                        loop.close()
-                    
-                    message_sent.set()
-                except Exception as exc:
-                    send_error = exc
-                    message_sent.set()
-            
-            # Send in background thread
-            thread = Thread(target=send_pin_message, daemon=True)
-            thread.start()
-            
-            # Wait for send to complete (max 10 seconds)
-            if not message_sent.wait(timeout=10):
-                log.error("Timeout sending PIN request")
-            
-            if send_error:
-                # Check if it's a flood control error
-                if "Flood control exceeded" in str(send_error):
-                    log.warning("Telegram flood control - too many recent requests")
-                    log.warning("Please wait a few minutes before trying again")
-                raise send_error
-                
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(_send_request())
+            finally:
+                loop.close()
         except Exception as exc:
-            log.error("Error sending PIN request: %s", exc)
-            log.warning("Fallback: please enter the PIN manually")
-            return input("Code: ").strip()
-        
-        # Wait for PIN response (synchronous wait with timeout)
-        timeout = 300  # 5 minutes
+            self.pending_pin_request = False
+            raise TgtgLoginError(f"Failed to send Telegram PIN request: {exc}") from exc
+
+        timeout = 300
         elapsed = 0
-        
-        log.info("Waiting for PIN via Telegram (timeout: %d seconds)...", timeout)
-        
+        log.info("Waiting for PIN via Telegram for up to %d seconds", timeout)
         while self.pending_pin_request and elapsed < timeout:
             sleep(1)
             elapsed += 1
-            
-            # Log every 30 seconds
-            if elapsed % 30 == 0:
-                log.debug("Waiting for PIN... %d/%d seconds", elapsed, timeout)
-        
-        # Check if we got the PIN
+
+        self.pending_pin_request = False
         if not self.pin_response:
-            log.error("Timeout: PIN not received within %d seconds", timeout)
-            log.warning("Fallback: please enter the PIN manually")
-            return input("Code: ").strip()
-        
-        log.info("PIN successfully received via Telegram")
+            raise TgtgLoginError("Telegram PIN request timed out.")
         return self.pin_response
 
     @_private

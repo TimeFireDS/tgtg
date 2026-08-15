@@ -1,12 +1,21 @@
 import logging
 import threading
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from queue import Queue
 
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
 from tgtg_scanner.models.reservations import Reservation
 
 log = logging.getLogger("tgtg")
+
+
+@dataclass
+class SystemNotification:
+    """Plain scanner status message for notifier backends that support it."""
+
+    level: str
+    message: str
 
 
 class Notifier(ABC):
@@ -20,7 +29,7 @@ class Notifier(ABC):
         self.favorites = favorites
         self.cron = Cron()
         self.thread = threading.Thread(target=self._run)
-        self.queue: Queue[Item | Reservation | None] = Queue()
+        self.queue: Queue[Item | Reservation | SystemNotification | None] = Queue()
 
     @property
     def name(self):

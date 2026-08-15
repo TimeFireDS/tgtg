@@ -79,6 +79,7 @@ You can combine multiple crons as semicolon separated list.
 | TimeFormat      | TIME_FORMAT      | 12h or 24h                                                                        | `24h`       |
 | PriceMonitoring | PRICE_MONITORING | Send notifications on price drops                                                 | `false`     |
 | Activity        | ACTIVITY         | show running indicator (always disabled in docker)                                | `true`      |
+| Port            | PORT             | Port for Login Process Webserver. (Defaults to random free port)                  | `0`         |
 |                 | TZ               | timezone for docker based setups, e.g. `Berlin/Europe`                            |             |
 |                 | UID              | set user id for docker container                                                  | `1000`      |
 |                 | GID              | set group id for docker container                                                 | `1000`      |
@@ -97,6 +98,12 @@ You can combine multiple crons as semicolon separated list.
 | PollingWaitTime     | TGTG_POLLING_WAIT_TIME     | time between polling retries in seconds | `5`     |          |
 | APKVersion          | TGTG_APK_VERSION           | APK Version used in User Agent Header   | latest  |          |
 | UserAgent           | TGTG_USER_AGENT            | Fixed User Agent Header                 | auto    |          |
+| UseFavoritesEndpoint | TGTG_USE_FAVORITES_ENDPOINT | Use the `item/v9/favorites` endpoint to scan your account's favorites. Set to `false` to scan by location instead using the `discover/v1/` endpoint (e.g. when TGTG's favorites endpoint is temporarily broken). In this mode **all** items within `Radius` km of `Latitude`/`Longitude` are scanned, not just your favorites. | `true` | |
+| Latitude            | TGTG_LATITUDE              | Latitude used to scan by location. Required when `UseFavoritesEndpoint = false` | | see note |
+| Longitude           | TGTG_LONGITUDE             | Longitude used to scan by location. Required when `UseFavoritesEndpoint = false` | | see note |
+| Radius              | TGTG_RADIUS                | Search radius in kilometers, used when `UseFavoritesEndpoint = false` | `20` | |
+| Filters             | TGTG_FILTERS               | Comma-separated quick-filter ids applied to the `discover/v1/` scan (e.g. `MEALS,VEGAN`). Only used when `UseFavoritesEndpoint = false`. Known ids: `MEALS`, `BREAD_PASTRIES`, `GROCERIES`, `FLOWERS`, `PET_FOOD`, `VEGETARIAN`, `VEGAN`. Enable `Debug` logging to see the exact ids TGTG currently offers for your account/location - they're printed for every discover request as e.g. `FILTER/QUICK_FILTERS:{MEALS,VEGAN,...}`. | none | |
+| Buckets             | TGTG_BUCKETS               | Comma-separated ITEM bucket `display_type`s to keep from the `discover/v1/` response, e.g. `FAVORITES`. Everything else is discarded client-side (the response already contains all buckets - this doesn't change the request). Only used when `UseFavoritesEndpoint = false`. Enable `Debug` logging to see the bucket types/display types and item counts returned for your account/location - they're printed for every discover request as e.g. `buckets=[ITEM/CLASSIC:12, ITEM/FAVORITES:2]`. | none (keep all ITEM buckets) | |
 
 ### [LOCATION] / Location settings
 

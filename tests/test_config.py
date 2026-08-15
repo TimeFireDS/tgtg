@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from tgtg_scanner.errors import ConfigurationError
 from tgtg_scanner.models import Config, Cron
 
 SYS_PLATFORM = platform.system()
@@ -90,6 +91,52 @@ def test_ini_get():
         assert config.webhook.headers == {"Accept": "json"}
         assert config.webhook.cron == Cron("* * 1-5 * *")
         assert config.webhook.body == '{"content": "${{items_available}} panier(s) à ${{price}} € \nÀ récupérer 🍔"}'
+
+
+def test_tgtg_discover_config_ini():
+    with tempfile.NamedTemporaryFile(delete=not IS_WINDOWS) as temp_file:
+        content = (
+            "[TGTG]\n"
+            "UseFavoritesEndpoint = false\n"
+            "Latitude = 53.5511\n"
+            "Longitude = 9.9937\n"
+            "Radius = 15\n"
+        )
+        temp_file.write(content.encode("utf-8"))
+        temp_file.seek(0)
+        config = Config(temp_file.name)
+
+        assert config.tgtg.use_favorites_endpoint is False
+        assert config.tgtg.latitude == 53.5511
+        assert config.tgtg.longitude == 9.9937
+        assert config.tgtg.radius == 15
+
+
+def test_tgtg_discover_config_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TGTG_USE_FAVORITES_ENDPOINT", "false")
+    monkeypatch.setenv("TGTG_LATITUDE", "53.5511")
+    monkeypatch.setenv("TGTG_LONGITUDE", "9.9937")
+    monkeypatch.setenv("TGTG_RADIUS", "15")
+
+    config = Config()
+
+    assert config.tgtg.use_favorites_endpoint is False
+    assert config.tgtg.latitude == 53.5511
+    assert config.tgtg.longitude == 9.9937
+    assert config.tgtg.radius == 15
+
+
+def test_tgtg_discover_requires_lat_lng(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TGTG_USE_FAVORITES_ENDPOINT", "false")
+
+    with pytest.raises(ConfigurationError):
+        Config()
+
+
+def test_tgtg_favorites_endpoint_default_true():
+    config = Config()
+    assert config.tgtg.use_favorites_endpoint is True
+    assert config.tgtg.radius == 20
 
 
 def test_env_get(monkeypatch: pytest.MonkeyPatch):

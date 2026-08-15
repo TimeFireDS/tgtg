@@ -22,6 +22,24 @@ from tgtg_scanner.tgtg import TgtgClient
 log = logging.getLogger("tgtg")
 
 
+class TelegramLogHandler(logging.Handler):
+    """Forward scanner warnings and errors to Telegram without stopping the scanner."""
+
+    def __init__(self, notifiers: Notifiers):
+        super().__init__(level=logging.WARNING)
+        self.notifiers = notifiers
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            # Avoid recursive alert storms when Telegram itself has a delivery problem.
+            if "Telegram" in message or getattr(record, "telegram_notified", False):
+                return
+            self.notifiers.notify_system(record.levelname, message)
+        except Exception:
+            pass
+
+
 class Activity:
     """Activity class that creates a spinner if active is True."""
 
@@ -66,6 +84,13 @@ class Scanner:
             base_url=self.config.tgtg.base_url,
             apk_version=self.config.tgtg.apk_version,
             user_agent=self.config.tgtg.user_agent,
+            port=self.config.port,
+            use_favorites_endpoint=self.config.tgtg.use_favorites_endpoint,
+            discover_latitude=self.config.tgtg.latitude,
+            discover_longitude=self.config.tgtg.longitude,
+            discover_radius=self.config.tgtg.radius,
+            discover_filters=self.config.tgtg.filters,
+            discover_bucket_display_types=self.config.tgtg.buckets,
         )
         self.reservations = Reservations(self.tgtg_client)
         self.favorites = Favorites(self.tgtg_client)
@@ -99,7 +124,7 @@ class Scanner:
                     item_dict = self.tgtg_client.get_item(item_id)
                     items.append(Item(item_dict, self.location, self.config.locale, self.config.time_format))
             except TgtgAPIError as err:
-                log.error(err)
+                log.error("TGTG API error while reading item %s: %s", item_id, err)
         items += self._get_favorites()
         for item in items:
             self._check_item(item)
@@ -127,7 +152,7 @@ class Scanner:
         try:
             items = self.get_favorites()
         except TgtgAPIError as err:
-            log.error(err)
+            log.error("TGTG API error while reading favorites: %s", err)
             return []
         return [Item(item, self.location, self.config.locale, self.config.time_format) for item in items]
 
@@ -166,17 +191,28 @@ class Scanner:
         self.notifiers.send(item)
 
     def _setup_pin_callback(self) -> None:
-        """Configure the callback to request PIN via Telegram if available."""
+        """Allow TGTG login to request the PIN through Telegram while the web form is open."""
         if self.notifiers is None:
             return
-        
-        # Search for Telegram notifier among active notifiers
         for notifier in self.notifiers._notifiers:
-            if hasattr(notifier, 'request_pin_via_telegram'):
-                self.tgtg_client.pin_callback = notifier.request_pin_via_telegram
+            request_pin = getattr(notifier, "request_pin_via_telegram", None)
+            if request_pin is not None and notifier.enabled:
+                self.tgtg_client.pin_callback = request_pin
+                log.debug("Telegram PIN callback configured")
                 return
-        
-        log.debug("Telegram notifier not found, PIN will be requested from terminal")
+        log.debug("Telegram PIN callback not configured; the local web form will be used")
+
+    def _enable_telegram_log_forwarding(self) -> None:
+        """Forward warnings and errors to Telegram after Telegram has been started."""
+        if self.notifiers is None:
+            return
+        if any(isinstance(handler, TelegramLogHandler) for handler in log.handlers):
+            return
+        log.addHandler(TelegramLogHandler(self.notifiers))
+
+    def _notify_system(self, level: str, message: str) -> None:
+        if self.notifiers is not None:
+            self.notifiers.notify_system(level, message)
 
     def run(self) -> NoReturn:
         """Main Loop of the Scanner."""
@@ -186,21 +222,28 @@ class Scanner:
             self.config.location.google_maps_api_key,
             self.config.location.origin_address,
         )
-        # activate and test notifiers
+        # activate notifiers before login so Telegram can receive the TGTG PIN
         if self.config.metrics:
             self.metrics.enable_metrics()
         self.notifiers = Notifiers(self.config, self.reservations, self.favorites)
         self.notifiers.start()
-        # Configure PIN callback from Telegram before login
         self._setup_pin_callback()
-        # test tgtg API (now with PIN callback configured)
-        self.tgtg_client.login()
+        self.tgtg_client.system_notification_callback = self._notify_system
+        self._enable_telegram_log_forwarding()
+        # test tgtg API. Login can legitimately be rate-limited by TGTG; the
+        # client handles those waits internally so Telegram remains available.
+        try:
+            self.tgtg_client.login()
+        except Exception as exc:
+            self._notify_system("ERROR", f"Scanner failed during login: {exc}")
+            sleep(1)
+            raise
         self.config.save_tokens(
             self.tgtg_client.access_token,
             self.tgtg_client.refresh_token,
             self.tgtg_client.datadome_cookie,
         )
-        # test notifications
+        # activate and test notifiers
         if not self.config.disable_tests and self.notifiers.notifier_count > 0:
             log.info("Sending test Notifications ...")
             self.notifiers.send(self._get_test_item())
@@ -252,7 +295,7 @@ class Scanner:
         Args:
             lat (float): latitude
             lng (float): longitude
-            radius (int): radius in meter
+            radius (int): radius in kilometers
 
         Returns:
             List: List of found items

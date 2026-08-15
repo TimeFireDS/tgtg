@@ -56,6 +56,18 @@ class Notifiers:
         for notifier in self._notifiers:
             notifier.send(item)
 
+
+    def notify_system(self, level: str, message: str) -> None:
+        """Send scanner warnings and errors through notifiers that support system messages."""
+        for notifier in self._enabled_notifiers:
+            send_system_message = getattr(notifier, "send_system_message", None)
+            if send_system_message is None:
+                continue
+            try:
+                send_system_message(level, message)
+            except Exception as exc:
+                log.warning("Error sending system notification through %s - %s", notifier, exc)
+
     def start(self) -> None:
         """Start all notifiers."""
         for notifier in self._notifiers:

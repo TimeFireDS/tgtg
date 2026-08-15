@@ -14,6 +14,15 @@ services:
       - SLEEP_TIME=60
       - TZ=Europe/Berlin
       - LOCALE=de_DE
+      - PORT=3000
+
+      # If item/v9/favorites is broken on TGTG's side, set this to false and
+      # provide TGTG_LATITUDE / TGTG_LONGITUDE to scan by location instead
+      # (this scans ALL nearby items, not just your favorites).
+      - TGTG_USE_FAVORITES_ENDPOINT=true
+      # - TGTG_LATITUDE=
+      # - TGTG_LONGITUDE=
+      # - TGTG_RADIUS=20
 
       - TELEGRAM=true
       - TELEGRAM_TOKEN=
@@ -21,6 +30,9 @@ services:
 
     volumes:
       - tokens:/tokens ## volume to save TGTG credentials to reuse on next start up and avoid login mail
+
+    ports:
+      - 3000:3000
 
 volumes:
   tokens:
