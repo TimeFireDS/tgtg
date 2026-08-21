@@ -72,6 +72,7 @@ class Telegram(Notifier):
         self.disable_commands = config.telegram.disable_commands
         self.only_reservations = config.telegram.only_reservations
         self.cron = config.telegram.cron
+        self.system_notifications = config.telegram.system_notifications
         self.mute: datetime.datetime | None = None
         self.pending_pin_request = False
         self.pin_response: str | None = None
@@ -112,6 +113,8 @@ class Telegram(Notifier):
         return [
             CommandHandler("mute", self._mute),
             CommandHandler("unmute", self._unmute),
+            CommandHandler("mutewarnings", self._mute_warnings),
+            CommandHandler("unmutewarnings", self._unmute_warnings),
             CommandHandler("reserve", self._reserve_item_menu),
             CommandHandler("reservations", self._cancel_reservations_menu),
             CommandHandler("orders", self._cancel_orders_menu),
@@ -142,6 +145,8 @@ class Telegram(Notifier):
                 [
                     BotCommand("mute", "Deactivate Telegram Notifications for 1 or x days"),
                     BotCommand("unmute", "Reactivate Telegram Notifications"),
+                    BotCommand("mutewarnings", "Disable scanner warning/error notifications"),
+                    BotCommand("unmutewarnings", "Enable scanner warning/error notifications"),
                     BotCommand("reserve", "Reserve the next available Magic Bag"),
                     BotCommand("reservations", "List and cancel Reservations"),
                     BotCommand("orders", "List and cancel active Orders"),
@@ -276,7 +281,7 @@ class Telegram(Notifier):
 
     def send_system_message(self, level: str, message: str) -> None:
         """Queue a plain warning/error message for Telegram, regardless of notification cron."""
-        if self.enabled:
+        if self.enabled and self.system_notifications:
             self.queue.put(SystemNotification(level=level, message=message))
             if not self.thread.is_alive():
                 log.debug("%s Notifier thread is dead. Restarting", self.name)
@@ -360,6 +365,23 @@ class Telegram(Notifier):
         self.mute = None
         log.info("Reactivated Telegram Notifications")
         await update.message.reply_text("Reactivated Telegram Notifications")
+
+    @_private
+    async def _mute_warnings(self, update: Update, _) -> None:
+        """Disable forwarding of scanner warning/error log messages to Telegram."""
+        self.system_notifications = False
+        log.info("Disabled Telegram scanner warning/error notifications via /mutewarnings")
+        await update.message.reply_text(
+            "Scanner warning/error notifications disabled. Item and reservation "
+            "notifications are unaffected. Use /unmutewarnings to re-enable."
+        )
+
+    @_private
+    async def _unmute_warnings(self, update: Update, _) -> None:
+        """Re-enable forwarding of scanner warning/error log messages to Telegram."""
+        self.system_notifications = True
+        log.info("Enabled Telegram scanner warning/error notifications via /unmutewarnings")
+        await update.message.reply_text("Scanner warning/error notifications enabled.")
 
     @_private
     async def _reserve_item_menu(self, update: Update, _) -> None:

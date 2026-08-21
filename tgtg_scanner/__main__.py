@@ -244,8 +244,12 @@ def _get_config_file() -> Path | None:
 
 
 def _run_scanner(scanner: Scanner) -> NoReturn:
+    log = logging.getLogger("tgtg")
     _print_welcome_message()
-    _print_version_check()
+    if scanner.config.disable_update_check:
+        log.debug("Update check disabled (DisableUpdateCheck/DISABLE_UPDATE_CHECK)")
+    else:
+        _print_version_check()
     if scanner.config.quiet and not scanner.config.debug:
         for logger_name in logging.root.manager.loggerDict:
             logging.getLogger(logger_name).setLevel(logging.ERROR)

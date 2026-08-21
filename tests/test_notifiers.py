@@ -326,6 +326,40 @@ def test_telegram(test_item: Item, reservations: Reservations, favorites: Favori
     assert not telegram.thread.is_alive()
 
 
+def test_telegram_system_notifications_toggle(reservations: Reservations, favorites: Favorites, mocked_telegram):
+    config = Config()
+    config.telegram.enabled = True
+    config.telegram.token = "1234567890:ABCDEF"
+    config.telegram.cron = Cron()
+    config.telegram.chat_ids = ["123456"]
+    config.telegram.disable_commands = False
+    config.telegram.body = "New Magic Bags: ${{items_available}}"
+    config.telegram.image = None
+    config.telegram.system_notifications = True
+
+    telegram = Telegram(config, reservations, favorites)
+    telegram.start()
+    sleep(0.2)
+
+    telegram.send_system_message("WARNING", "Something went wrong")
+    sleep(0.5)
+    assert telegram.queue.empty()  # already consumed by the running thread
+
+    # Simulate /mutewarnings: warnings should stop being forwarded
+    telegram.system_notifications = False
+    before = telegram.queue.qsize()
+    telegram.send_system_message("WARNING", "Should be dropped while muted")
+    sleep(0.2)
+    assert telegram.queue.qsize() == before
+
+    # Simulate /unmutewarnings: warnings should resume being forwarded
+    telegram.system_notifications = True
+    telegram.send_system_message("WARNING", "Should be forwarded again")
+    sleep(0.5)
+
+    telegram.stop()
+
+
 @pytest.fixture
 def mocked_discord(mocker: MockerFixture):
     mocker.patch(

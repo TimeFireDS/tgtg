@@ -139,6 +139,46 @@ def test_tgtg_favorites_endpoint_default_true():
     assert config.tgtg.radius == 20
 
 
+def test_telegram_system_notifications_default_true():
+    config = Config()
+    assert config.telegram.system_notifications is True
+
+
+def test_telegram_system_notifications_ini():
+    with tempfile.NamedTemporaryFile(delete=not IS_WINDOWS) as temp_file:
+        content = "[TELEGRAM]\nSystemNotifications = false\n"
+        temp_file.write(content.encode("utf-8"))
+        temp_file.seek(0)
+        config = Config(temp_file.name)
+        assert config.telegram.system_notifications is False
+
+
+def test_telegram_system_notifications_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TELEGRAM_SYSTEM_NOTIFICATIONS", "false")
+    config = Config()
+    assert config.telegram.system_notifications is False
+
+
+def test_disable_update_check_default_false():
+    config = Config()
+    assert config.disable_update_check is False
+
+
+def test_disable_update_check_ini():
+    with tempfile.NamedTemporaryFile(delete=not IS_WINDOWS) as temp_file:
+        content = "[MAIN]\nDisableUpdateCheck = true\n"
+        temp_file.write(content.encode("utf-8"))
+        temp_file.seek(0)
+        config = Config(temp_file.name)
+        assert config.disable_update_check is True
+
+
+def test_disable_update_check_env(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DISABLE_UPDATE_CHECK", "true")
+    config = Config()
+    assert config.disable_update_check is True
+
+
 def test_env_get(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DEBUG", "true")
     monkeypatch.setenv("ITEM_IDS", "23423, 32432, 234532")

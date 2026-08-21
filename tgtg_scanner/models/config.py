@@ -74,11 +74,6 @@ class BaseConfig(ABC):
         if value is not None:
             setattr(self, attr, value)
 
-    def _ini_get_list(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
-        value = parser.get(section, key, fallback=None)
-        if value is not None:
-            setattr(self, attr, [self._decode(val.strip()) for val in value.split(",")])
-
     def _ini_get_dict(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
         value = parser.get(section, key, fallback=None)
         if value is not None:
@@ -124,12 +119,7 @@ class BaseConfig(ABC):
     def _ini_get_list(self, parser: configparser.ConfigParser, section: str, key: str, attr: str):
         value = parser.get(section, key, fallback=None)
         if value is not None:
-            setattr(self, attr, [item.strip() for item in value.split(",") if item.strip()])
-
-    def _env_get_list(self, key: str, attr: str):
-        value = getenv(key)
-        if value is not None:
-            setattr(self, attr, [item.strip() for item in value.split(",") if item.strip()])
+            setattr(self, attr, [self._decode(item.strip()) for item in value.split(",") if item.strip()])
 
     def _env_get_list(self, key: str, attr: str):
         value = getenv(key)
@@ -197,6 +187,7 @@ class TelegramConfig(NotifierConfig):
         "*${{display_name}}*\n*Available*: ${{items_available}}\n*Price*: ${{price}} ${{currency}}\n*Pickup*: ${{pickupdate}}"
     )
     image: str | None = None
+    system_notifications: bool = True
 
     def _read_ini(self, parser: configparser.ConfigParser):
         self._ini_get_boolean(parser, "TELEGRAM", "Enabled", "enabled")
@@ -211,6 +202,7 @@ class TelegramConfig(NotifierConfig):
         self._ini_get_int(parser, "TELEGRAM", "Timeout", "timeout")
         self._ini_get(parser, "TELEGRAM", "Body", "body")
         self._ini_get(parser, "TELEGRAM", "Image", "image")
+        self._ini_get_boolean(parser, "TELEGRAM", "SystemNotifications", "system_notifications")
 
     def _read_env(self):
         self._env_get_boolean("TELEGRAM", "enabled")
@@ -222,6 +214,7 @@ class TelegramConfig(NotifierConfig):
         self._env_get_int("TELEGRAM_TIMEOUT", "timeout")
         self._env_get("TELEGRAM_BODY", "body")
         self._env_get("TELEGRAM_IMAGE", "image")
+        self._env_get_boolean("TELEGRAM_SYSTEM_NOTIFICATIONS", "system_notifications")
 
 
 @dataclass
@@ -634,6 +627,7 @@ class Config(BaseConfig):
     script: ScriptConfig = field(default_factory=ScriptConfig)
     discord: DiscordConfig = field(default_factory=DiscordConfig)
     price_monitoring: bool = False
+    disable_update_check: bool = False
 
     def __post_init__(self):
         if self.file:
@@ -703,6 +697,7 @@ class Config(BaseConfig):
         self._ini_get_boolean(parser, "MAIN", "Activity", "activity")
         self._ini_get_boolean(parser, "MAIN", "PriceMonitoring", "price_monitoring")
         self._ini_get_int(parser, "MAIN", "Port", "port")
+        self._ini_get_boolean(parser, "MAIN", "DisableUpdateCheck", "disable_update_check")
 
     def _read_env(self):
         self._env_get_list("ITEM_IDS", "item_ids")
@@ -719,6 +714,7 @@ class Config(BaseConfig):
         self._env_get_boolean("ACTIVITY", "activity")
         self._env_get_boolean("PRICE_MONITORING", "price_monitoring")
         self._env_get_int("PORT", "port")
+        self._env_get_boolean("DISABLE_UPDATE_CHECK", "disable_update_check")
 
     def _open(self, file: str, mode: str) -> IO[Any]:
         if self.token_path is None:

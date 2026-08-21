@@ -80,6 +80,7 @@ You can combine multiple crons as semicolon separated list.
 | PriceMonitoring | PRICE_MONITORING | Send notifications on price drops                                                 | `false`     |
 | Activity        | ACTIVITY         | show running indicator (always disabled in docker)                                | `true`      |
 | Port            | PORT             | Port for Login Process Webserver. (Defaults to random free port)                  | `0`         |
+| DisableUpdateCheck | DISABLE_UPDATE_CHECK | Disable the startup check for a newer release on GitHub                      | `false`     |
 |                 | TZ               | timezone for docker based setups, e.g. `Berlin/Europe`                            |             |
 |                 | UID              | set user id for docker container                                                  | `1000`      |
 |                 | GID              | set group id for docker container                                                 | `1000`      |
@@ -172,6 +173,7 @@ You can combine multiple crons as semicolon separated list.
 | OnlyReservations | TELEGRAM_ONLY_RESERVATIONS | only send notifications for reservations | `false`                                                                                                                 |                     |           |
 | Timeout          | TELEGRAM_TIMEOUT           | timeout for telegram API requests        | 60                                                                                                                      |                     |           |
 | Cron             | TELEGRAM_CRON              | enable notification only on schedule     | `* * * * *`                                                                                                             |                     |           |
+| SystemNotifications | TELEGRAM_SYSTEM_NOTIFICATIONS | forward scanner warning/error log messages to Telegram, independent of `/mute` (which only affects item notifications). Toggle at runtime with `/mutewarnings` and `/unmutewarnings` | `true` | | |
 
 #### Note on Markdown V2
 
