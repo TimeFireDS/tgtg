@@ -93,6 +93,7 @@ You can combine multiple crons as semicolon separated list.
 | AccessToken         | TGTG_ACCESS_TOKEN          | TGTG API access token                   |         |          |
 | RefreshToken        | TGTG_REFRESH_TOKEN         | TGTG API refresh token                  |         |          |
 | Datadome            | TGTG_DATADOME              | TGTG API datadome protection cookie     |         |          |
+| Proxy               | TGTG_PROXY                 | Optional proxy (`username:password@hostname:port`), required by CapSolver |         |          |
 | Timeout             | TGTG_TIMEOUT               | timeout for API requests                | `60`    |          |
 | AccessTokenLifetime | TGTG_ACCESS_TOKEN_LIFETIME | access token lifetime in seconds        | `14400` |          |
 | MaxPollingTries     | TGTG_MAX_POLLING_TRIES     | max polling retries during login        | `24`    |          |
@@ -105,6 +106,12 @@ You can combine multiple crons as semicolon separated list.
 | Radius              | TGTG_RADIUS                | Search radius in kilometers, used when `UseFavoritesEndpoint = false` | `20` | |
 | Filters             | TGTG_FILTERS               | Comma-separated quick-filter ids applied to the `discover/v1/` scan (e.g. `MEALS,VEGAN`). Only used when `UseFavoritesEndpoint = false`. Known ids: `MEALS`, `BREAD_PASTRIES`, `GROCERIES`, `FLOWERS`, `PET_FOOD`, `VEGETARIAN`, `VEGAN`. Enable `Debug` logging to see the exact ids TGTG currently offers for your account/location - they're printed for every discover request as e.g. `FILTER/QUICK_FILTERS:{MEALS,VEGAN,...}`. | none | |
 | Buckets             | TGTG_BUCKETS               | Comma-separated ITEM bucket `display_type`s to keep from the `discover/v1/` response, e.g. `FAVORITES`. Everything else is discarded client-side (the response already contains all buckets - this doesn't change the request). Only used when `UseFavoritesEndpoint = false`. Enable `Debug` logging to see the bucket types/display types and item counts returned for your account/location - they're printed for every discover request as e.g. `buckets=[ITEM/CLASSIC:12, ITEM/FAVORITES:2]`. | none (keep all ITEM buckets) | |
+
+### [SOLVER]
+
+| Variable | Description |
+| --- | --- |
+| `CAPSOLVER_API_KEY` | Optional CapSolver API key used only when a Datadome captcha is triggered during login. Requires `TGTG_PROXY`. |
 
 ### [LOCATION] / Location settings
 

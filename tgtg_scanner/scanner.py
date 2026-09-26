@@ -81,6 +81,8 @@ class Scanner:
             access_token=self.config.tgtg.access_token,
             refresh_token=self.config.tgtg.refresh_token,
             datadome_cookie=self.config.tgtg.datadome,
+            capsolver_api_key=self.config.solver.capsolver_api_key,
+            proxy=self.config.tgtg.proxy,
             base_url=self.config.tgtg.base_url,
             apk_version=self.config.tgtg.apk_version,
             user_agent=self.config.tgtg.user_agent,

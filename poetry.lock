@@ -342,6 +342,21 @@ files = [
 ]
 
 [[package]]
+name = "capsolver"
+version = "1.0.7"
+description = "capsolver python libary"
+optional = false
+python-versions = ">=3.6.8"
+groups = ["main"]
+files = [
+    {file = "capsolver-1.0.7-py3-none-any.whl", hash = "sha256:c0497cc55398741a00c84c34bbad5698a7e76b73787b568622a6ec4d319c5773"},
+    {file = "capsolver-1.0.7.tar.gz", hash = "sha256:e3ec645c8752becb2c861d357bbc0cc23c5716bd9073e1b9b1cc5ecc5ba1d21f"},
+]
+
+[package.dependencies]
+requests = ">=2.26.0"
+
+[[package]]
 name = "certifi"
 version = "2026.1.4"
 description = "Python package for providing Mozilla's CA Bundle."
@@ -2100,4 +2115,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10,<3.15"
-content-hash = "184dca60201b97801bc5d5f7a0181c0af2dca505a4ec950fa8949cb40283fe65"
+content-hash = "58dfaa23ec3a6e1652f6bbded4596e23aabc4294be30daf317e238e7629b8ff9"

@@ -487,6 +487,7 @@ class TgtgConfig(BaseConfig):
     access_token: str | None = None
     refresh_token: str | None = None
     datadome: str | None = None
+    proxy: str | None = None
     timeout: int = 60
     access_token_lifetime: int = 14400
     max_polling_tries: int = 24
@@ -506,6 +507,7 @@ class TgtgConfig(BaseConfig):
         self._ini_get(parser, "TGTG", "AccessToken", "access_token")
         self._ini_get(parser, "TGTG", "RefreshToken", "refresh_token")
         self._ini_get(parser, "TGTG", "Datadome", "datadome")
+        self._ini_get(parser, "TGTG", "Proxy", "proxy")
         self._ini_get_int(parser, "TGTG", "Timeout", "timeout")
         self._ini_get_int(parser, "TGTG", "AccessTokenLifetime", "access_token_lifetime")
         self._ini_get_int(parser, "TGTG", "MaxPollingTries", "max_polling_tries")
@@ -524,6 +526,7 @@ class TgtgConfig(BaseConfig):
         self._env_get("TGTG_ACCESS_TOKEN", "access_token")
         self._env_get("TGTG_REFRESH_TOKEN", "refresh_token")
         self._env_get("TGTG_DATADOME", "datadome")
+        self._env_get("TGTG_PROXY", "proxy")
         self._env_get_int("TGTG_TIMEOUT", "timeout")
         self._env_get_int("TGTG_ACCESS_TOKEN_LIFETIME", "access_token_lifetime")
         self._env_get_int("TGTG_MAX_POLLING_TRIES", "max_polling_tries")
@@ -596,6 +599,19 @@ class LocationConfig(BaseConfig):
 
 
 @dataclass
+class SolverConfig(BaseConfig):
+    """Captcha solver configuration used by the Datadome login flow."""
+
+    capsolver_api_key: str | None = None
+
+    def _read_ini(self, parser: configparser.ConfigParser):
+        self._ini_get(parser, "SOLVER", "CAPSOLVER_API_KEY", "capsolver_api_key")
+
+    def _read_env(self):
+        self._env_get("CAPSOLVER_API_KEY", "capsolver_api_key")
+
+
+@dataclass
 class Config(BaseConfig):
     """Main configuration."""
 
@@ -614,6 +630,7 @@ class Config(BaseConfig):
     activity: bool = True
     port: int = 0
     tgtg: TgtgConfig = field(default_factory=TgtgConfig)
+    solver: SolverConfig = field(default_factory=SolverConfig)
     location: LocationConfig = field(default_factory=LocationConfig)
     token_path: str | None = None
     apprise: AppriseConfig = field(default_factory=AppriseConfig)
@@ -639,6 +656,7 @@ class Config(BaseConfig):
             parser.read(config_file, encoding="utf-8")
             self._read_ini(parser)
             self.tgtg._read_ini(parser)
+            self.solver._read_ini(parser)
             self.location._read_ini(parser)
             self.apprise._read_ini(parser)
             self.telegram._read_ini(parser)
@@ -655,6 +673,7 @@ class Config(BaseConfig):
         else:
             self._read_env()
             self.tgtg._read_env()
+            self.solver._read_env()
             self.location._read_env()
             self.apprise._read_env()
             self.telegram._read_env()
@@ -670,6 +689,11 @@ class Config(BaseConfig):
             log.info("Loaded config from environment variables")
 
         self.tgtg.validate()
+        if self.solver.capsolver_api_key and not self.tgtg.proxy:
+            raise ConfigurationError(
+                "Invalid CapSolver configuration. Proxy must be set in [TGTG] "
+                "Proxy / TGTG_PROXY when CAPSOLVER_API_KEY is provided."
+            )
         self.token_path = getenv("TGTG_TOKEN_PATH")
         self._load_tokens()
         self.set_locale()

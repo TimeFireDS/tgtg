@@ -8,21 +8,23 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
 from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Callable
-from urllib.parse import parse_qs, quote, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
 from requests.exceptions import RequestException, RetryError
 from urllib3.util import Retry
 
+from tgtg_scanner.tgtg.captcha import solve_datadome
+
 from tgtg_scanner.errors import (
     TgtgAPIError,
+    TgtgCaptchaError,
     TgtgConfigurationError,
     TgtgLoginError,
     TgtgPollingError,
@@ -99,7 +101,7 @@ DISCOVER_QUICK_FILTERS = [
     "VEGETARIAN",
     "VEGAN",
 ]
-DATADOME_SDK_ENDPOINT = "https://api-sdk.datadome.co/sdk/"
+DATADOME_SOLVER_URL = "https://peterschwps.com/api/tgtg/datadome"
 USER_AGENTS = [
     "TGTG/{} Dalvik/2.1.0 (Linux; U; Android 14; Pixel 7 Pro Build/UQ1A.240105.004)",
 ]
@@ -116,120 +118,17 @@ DEFAULT_DISCOVER_RADIUS = 20  # km; used for the discover/v1/ fallback scan
 APK_RE_SCRIPT = re.compile(r"AF_initDataCallback\({key:\s*'ds:5'.*?data:([\s\S]*?), sideChannel:.+<\/script")
 
 
-@dataclass
-class DataDomeConfig:
-    """Android device values used to generate a DataDome SDK cookie."""
-
-    device_model: str = "Pixel 7 Pro"
-    device_product: str = "Pixel 7 Pro"
-    manufacturer: str = "Google"
-    device: str = "cheetah"
-    hardware: str = "GS201"
-    fingerprint: str = "google/cheetah/cheetah:14/UQ1A.240105.004/10814564:user/release-keys"
-    os_version: str = "14"
-    os_name: str = "UPSIDE_DOWN_CAKE"
-    os_release: str = "34"
-    screen_x: str = "1440"
-    screen_y: str = "3120"
-    screen_density: str = "3.5"
-    camera_info: str = '{"auth":"true", "info":"{\\"front\\":\\"2000x1500\\",\\"back\\":\\"5472x3648\\"}"}'
-    tags: str = "release-keys"
-
-
-class DataDomeCookieManager:
-    """Fetches and normalizes DataDome cookies using an Android SDK-like request."""
-
-    def __init__(
-        self,
-        base_url: str,
-        timeout: int | None = None,
-        proxies: dict | None = None,
-        apk_version: str | None = None,
-        user_agent: str | None = None,
-    ) -> None:
-        self.base_url = base_url
-        self.timeout = timeout or 30
-        self.proxies = proxies
-        self.apk_version = apk_version or DEFAULT_APK_VERSION
-        self.user_agent = user_agent or USER_AGENTS[0].format(self.apk_version)
-        self.config = DataDomeConfig()
-
-    @staticmethod
-    def normalize_cookie(cookie: str | None) -> tuple[str | None, str | None]:
-        if not cookie:
-            return None, None
-        cookie = cookie.strip().split(";", 1)[0].strip()
-        if not cookie:
-            return None, None
-        if "=" in cookie:
-            name, value = cookie.split("=", 1)
-            return name.strip() or "datadome", value.strip() or None
-        return "datadome", cookie
-
-    @staticmethod
-    def cookie_value(cookie: str | None) -> str | None:
-        _name, value = DataDomeCookieManager.normalize_cookie(cookie)
-        return value
-
-    @staticmethod
-    def cookie_string(cookie: str | None) -> str | None:
-        name, value = DataDomeCookieManager.normalize_cookie(cookie)
-        if not name or not value:
-            return None
-        return f"{name}={value}"
-
-    def fetch(self, original_request: str) -> str | None:
-        """Fetch a fresh DataDome cookie and return only the raw cookie value."""
-        try:
-            request_url = original_request if original_request.startswith("http") else urljoin(self.base_url, original_request)
-            timestamp = int(time.time() * 1000)
-            data = {
-                "cid": uuid.uuid4().hex[:64],
-                "ddk": "1D42C2CA6131C526E09F294FE96F94",
-                "request": quote(request_url, safe=""),
-                "ua": self.user_agent,
-                "events": f"[%7B%22id%22:1,%22message%22:%22response%20validation%22,%22source%22:%22sdk%22,%22date%22:{timestamp}%7D]",
-                "inte": "android-java-okhttp",
-                "ddv": "3.0.4",
-                "ddvc": self.apk_version,
-                "os": "Android",
-                "osr": self.config.os_version,
-                "osn": self.config.os_name,
-                "osv": self.config.os_release,
-                "screen_x": self.config.screen_x,
-                "screen_y": self.config.screen_y,
-                "screen_d": self.config.screen_density,
-                "camera": self.config.camera_info,
-                "mdl": self.config.device_model,
-                "prd": self.config.device_product,
-                "mnf": self.config.manufacturer,
-                "dev": self.config.device,
-                "hrd": self.config.hardware,
-                "fgp": self.config.fingerprint,
-                "tgs": self.config.tags,
-                "d_ifv": uuid.uuid4().hex,
-            }
-            response = requests.post(
-                DATADOME_SDK_ENDPOINT,
-                data=data,
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "User-Agent": "okhttp/5.1.0",
-                },
-                timeout=self.timeout,
-                proxies=self.proxies,
-            )
-            if response.status_code != HTTPStatus.OK:
-                log.warning("DataDome SDK returned HTTP %s", response.status_code)
-                return None
-            cookie_value = self.cookie_value(response.json().get("cookie"))
-            if cookie_value:
-                log.info("DataDome cookie generated successfully")
-                return cookie_value
-            log.warning("DataDome SDK response did not contain a cookie")
-        except Exception as exc:
-            log.warning("Failed to fetch DataDome cookie: %s", exc)
+def _normalize_datadome_cookie(cookie: str | None) -> str | None:
+    """Returns the raw Datadome cookie value from a Set-Cookie-style string."""
+    if not cookie:
         return None
+    cookie = cookie.strip().split(";", 1)[0].strip()
+    if not cookie:
+        return None
+    if "=" in cookie:
+        _name, value = cookie.split("=", 1)
+        return value.strip() or None
+    return cookie
 
 
 class TgtgSession(requests.Session):
@@ -283,13 +182,6 @@ class TgtgSession(requests.Session):
         if proxies:
             self.proxies = proxies
         self._base_url = base_url
-        self.datadome_manager = DataDomeCookieManager(
-            base_url=base_url,
-            timeout=timeout,
-            proxies=proxies,
-            apk_version=self.apk_version,
-            user_agent=self.user_agent,
-        )
         if datadome_cookie:
             self._set_datadome_cookie(datadome_cookie)
 
@@ -317,43 +209,16 @@ class TgtgSession(requests.Session):
             val = kwargs.get(key)
             if val is None and hasattr(self, key):
                 kwargs[key] = getattr(self, key)
-        # Ensure DataDome cookie exists BEFORE request gets prepared (so Cookie header includes it)
-        try:
-            self._ensure_datadome_cookie_for_url(url, headers=kwargs.get("headers"))
-        except Exception as e:
-            log.debug("DataDome auto-fetch failed (continuing without): %s", e)
         return super().request(method, url, **kwargs)
-
-    def _ensure_datadome_cookie_for_url(self, url: str, headers: dict | None = None) -> None:
-        if self._request_already_has_datadome(headers):
-            return
-        if self._datadome_cache_valid() or self._has_datadome_cookie():
-            return
-        cookie = self.datadome_manager.fetch(url)
-        if cookie:
-            self._set_datadome_cookie(cookie)
-
-    @staticmethod
-    def _request_already_has_datadome(headers: dict | None = None) -> bool:
-        if not headers:
-            return False
-        cookie_header = headers.get("Cookie") or headers.get("cookie")
-        return bool(cookie_header and "datadome=" in cookie_header)
-
-    def _datadome_cache_valid(self) -> bool:
-        return bool(
-            self._datadome_cache_cookie
-            and self._datadome_cache_expires_at
-            and time.time() < self._datadome_cache_expires_at
-        )
 
     def _has_datadome_cookie(self) -> bool:
         return any(cookie.name.lower() == "datadome" for cookie in self.cookies)
 
     def _set_datadome_cookie(self, cookie: str) -> None:
-        name, value = DataDomeCookieManager.normalize_cookie(cookie)
-        if not name or not value:
+        value = _normalize_datadome_cookie(cookie)
+        if not value:
             return
+        name = "datadome"
         domain = urlsplit(self._base_url).hostname
         if domain and domain != "localhost":
             domain = f".{domain}"
@@ -379,14 +244,6 @@ class TgtgSession(requests.Session):
         for cookie in [old for old in self.cookies if old.name.lower() == "datadome"]:
             self.cookies.clear(domain=cookie.domain, path=cookie.path, name=cookie.name)
 
-    def refresh_datadome_cookie(self, request_url: str) -> str | None:
-        self.invalidate_datadome_cache()
-        cookie = self.datadome_manager.fetch(request_url)
-        if cookie:
-            self._set_datadome_cookie(cookie)
-        return cookie
-
-
 class TgtgClient:
     def __init__(
         self,
@@ -407,6 +264,8 @@ class TgtgClient:
         device_type="ANDROID",
         pin_callback: Callable[[], str] | None = None,
         system_notification_callback: Callable[[str, str], None] | None = None,
+        capsolver_api_key: str | None = None,
+        proxy: str | None = None,
         use_favorites_endpoint: bool = True,
         discover_latitude: float | None = None,
         discover_longitude: float | None = None,
@@ -440,6 +299,8 @@ class TgtgClient:
         self.port = port
         self.pin_callback = pin_callback
         self.system_notification_callback = system_notification_callback
+        self.capsolver_api_key = capsolver_api_key
+        self.proxy = proxy
         self.correlation_id = str(uuid.uuid4())
 
         # The item/v9/favorites endpoint is sometimes broken/unavailable on
@@ -460,7 +321,6 @@ class TgtgClient:
                 )
         self.discover_bucket_display_types = discover_bucket_display_types or []
 
-        self.captcha_error_count = 0
         self.rate_limit_error_count = 0
         self.network_error_count = 0
         self.transient_api_error_count = 0
@@ -475,12 +335,18 @@ class TgtgClient:
     def _create_session(self) -> TgtgSession:
         if not self.user_agent:
             self.user_agent = self._get_user_agent()
+        proxies = self.proxies
+        if proxies is None and self.proxy:
+            proxies = {
+                "http": f"http://{self.proxy}",
+                "https": f"http://{self.proxy}",
+            }
         return TgtgSession(
             self.user_agent,
             self.apk_version,
             self.language,
             self.timeout,
-            self.proxies,
+            proxies,
             self.base_url,
             self.datadome_cookie,
             self.correlation_id,
@@ -501,6 +367,27 @@ class TgtgClient:
             "datadome_cookie": self.datadome_cookie,
         }
 
+    def get_datadome_cookie(self) -> str | None:
+        """Requests a Datadome cookie from the configured solver service."""
+        if not self.session:
+            self.session = self._create_session()
+        try:
+            response = self.session.get(DATADOME_SOLVER_URL)
+        except RequestException as exc:
+            log.warning("Failed to request Datadome cookie: %s", exc)
+            return None
+        if response.status_code != HTTPStatus.OK:
+            log.warning(
+                "Datadome solver returned HTTP %s",
+                response.status_code,
+            )
+            return None
+        try:
+            return _normalize_datadome_cookie(response.json().get("cookie"))
+        except (ValueError, TypeError):
+            log.warning("Datadome solver returned an invalid response")
+            return None
+
     def _post(self, path, *, notify_recovery: bool = True, **kwargs) -> requests.Response:
         if not self.session:
             self.session = self._create_session()
@@ -517,7 +404,6 @@ class TgtgClient:
 
         self.datadome_cookie = self.session.get_datadome_cookie()
         if response.status_code in (HTTPStatus.OK, HTTPStatus.ACCEPTED):
-            self.captcha_error_count = 0
             self.rate_limit_error_count = 0
             self.network_error_count = 0
             self.transient_api_error_count = 0
@@ -531,49 +417,86 @@ class TgtgClient:
             HTTPStatus.GATEWAY_TIMEOUT,
         ):
             return self._handle_transient_api_error(path, response, **kwargs)
-        # Status Code == 403
-        # --> Blocked due to rate limit / wrong user_agent.
-        # 1. Try: Get latest APK Version from google
-        # 2. Try: Reset session
-        # 3. Try: Delete datadome cookie and reset session
-        # 5. Try: Sleep 5 minutes, and reset session
-        if response.status_code == 403:
-            log.debug("Captcha Error 403!")
-            self.captcha_error_count += 1
-            if self.captcha_error_count == 1:
-                message = f"TGTG API returned HTTP 403 while calling {path}. This is likely a DataDome/captcha challenge. Refreshing the DataDome cookie and retrying."
-                self._notify_system("WARNING", message)
-                log.warning(message, extra={"telegram_notified": bool(self.system_notification_callback)})
-            # If DataDome blocked us, fetch a fresh SDK cookie before retrying.
-            if self.session:
-                new_cookie = self.session.refresh_datadome_cookie(self._get_url(path))
-                if new_cookie:
-                    self.datadome_cookie = new_cookie
-                time.sleep(0.5)
-            if self.captcha_error_count == 1:
-                self.user_agent = self._get_user_agent()
-            elif self.captcha_error_count == 2:
-                self.session = self._create_session()
-            elif self.captcha_error_count == 3:
-                self.datadome_cookie = None
-                self.session = self._create_session()
-            elif self.captcha_error_count >= 5:
-                message = "Too many DataDome/captcha errors. Waiting 5 minutes before retrying."
-                self._notify_system("WARNING", message)
-                log.warning(message, extra={"telegram_notified": bool(self.system_notification_callback)})
-                time.sleep(5 * 1)
-                log.info("Retrying ...")
-                self.captcha_error_count = 0
-                self.session = self._create_session()
-                time.sleep(3)
-                retry_response = self._post(path, notify_recovery=False, **kwargs)
-                if notify_recovery and retry_response.status_code in (HTTPStatus.OK, HTTPStatus.ACCEPTED):
-                    recovery_message = f"TGTG API recovered after the DataDome/captcha cooldown while calling {path}."
-                    log.info(recovery_message, extra={"telegram_notified": bool(self.system_notification_callback)})
-                    self._notify_system("INFO", recovery_message)
-                return retry_response
-            time.sleep(3)
-            return self._post(path, notify_recovery=notify_recovery, **kwargs)
+        # DataDome captcha challenge.
+        elif (
+            response.status_code == HTTPStatus.FORBIDDEN
+            and "geo.captcha-delivery.com" in response.text
+        ):
+            # 1. Try a short delay before repeating the request.
+            time.sleep(1)
+            response = self.session.post(
+                self._get_url(path),
+                access_token=self.access_token,
+                **kwargs,
+            )
+
+            # 2. Request a fresh Datadome cookie from the solver service.
+            if response.status_code == HTTPStatus.FORBIDDEN:
+                datadome_cookie = self.get_datadome_cookie()
+                if datadome_cookie:
+                    self.session._set_datadome_cookie(datadome_cookie)
+                    self.datadome_cookie = self.session.get_datadome_cookie()
+                    response = self.session.post(
+                        self._get_url(path),
+                        access_token=self.access_token,
+                        **kwargs,
+                    )
+
+            # 3. Only use CapSolver for the login endpoint.
+            if (
+                response.status_code == HTTPStatus.FORBIDDEN
+                and path == AUTH_BY_EMAIL_ENDPOINT
+                and self.capsolver_api_key
+                and self.proxy
+            ):
+                captcha_url = response.json()["url"]
+                captcha_solution = solve_datadome(
+                    capsolver_api_key=self.capsolver_api_key,
+                    website_url=self._get_url(AUTH_BY_EMAIL_ENDPOINT),
+                    captcha_url=captcha_url,
+                    proxy=self.proxy,
+                )
+                self.session._set_datadome_cookie(captcha_solution["cookie"])
+                self.datadome_cookie = self.session.get_datadome_cookie()
+                response = self.session.post(
+                    self._get_url(path),
+                    access_token=self.access_token,
+                    **kwargs,
+                )
+                if response.status_code == HTTPStatus.FORBIDDEN:
+                    raise TgtgLoginError(
+                        "Failed to solve the Datadome captcha using CapSolver. "
+                        "Please try again later."
+                    )
+
+            self.datadome_cookie = self.session.get_datadome_cookie()
+
+            if response.status_code in (
+                HTTPStatus.OK,
+                HTTPStatus.CREATED,
+                HTTPStatus.ACCEPTED,
+                HTTPStatus.NO_CONTENT,
+            ):
+                return response
+
+            if (
+                response.status_code == HTTPStatus.FORBIDDEN
+                and path == REFRESH_ENDPOINT
+                and "geo.captcha-delivery.com" in response.text
+            ):
+                raise TgtgLoginError(
+                    "Too many failed login attempts. Please try again later."
+                )
+
+            if (
+                response.status_code == HTTPStatus.FORBIDDEN
+                and "geo.captcha-delivery.com" in response.text
+            ):
+                raise TgtgCaptchaError(
+                    "Too many requests. Please try again later."
+                )
+
+            return response
         raise TgtgAPIError(response.status_code, response.content)
 
     def _notify_system(self, level: str, message: str) -> None:
